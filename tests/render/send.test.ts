@@ -136,6 +136,24 @@ describe("sendFrame", () => {
     expect(hub.updateImage).toHaveBeenCalledTimes(6);
   });
 
+  it("forgets the previous content after a failure, so returning to it sends again", async () => {
+    // A timed-out write may still land. If the board then goes back to the frame sent
+    // before it, a kept memo entry would skip the send and leave the late write showing.
+    const hub = makeBridge();
+    await sendFrame(hub, frame());
+    hub.updateImage.mockImplementation(async () => null as never);
+    hub.updateText.mockImplementation(async () => false);
+    const stats = await sendFrame(hub, { ...frame(), topPng: new Uint8Array([99]), infoText: "other" });
+    expect(stats.textFailed).toBe(true);
+    expect(stats.tilesFailed).toBe(1);
+    hub.updateImage.mockClear();
+    hub.updateText.mockClear();
+
+    await sendFrame(hub, frame());
+    expect(hub.updateText).toHaveBeenCalledTimes(1);
+    expect(hub.updateImage).toHaveBeenCalledTimes(1);
+  });
+
   it("stale-send guard: discards sends for container IDs not in the active set", async () => {
     const hub = makeBridge();
     resetActiveContainers([IMAGE_TILE_TOP.id, INFO_TEXT_CONTAINER.id]);

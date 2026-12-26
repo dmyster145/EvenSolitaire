@@ -94,6 +94,8 @@ function bytesEqual(a: Uint8Array, b: Uint8Array | undefined): boolean {
 /** Per-frame transport counters. tilesRemaining drives deferred re-flushes. */
 export interface SendFrameStats {
   textSent: boolean;
+  /** The text was sent but not taken. With tilesFailed, drives the timed re-send. */
+  textFailed: boolean;
   tilesSent: number;
   tilesFailed: number;
   tilesSkippedMemo: number;
@@ -130,6 +132,7 @@ export async function sendFrame(
 ): Promise<SendFrameStats> {
   const stats: SendFrameStats = {
     textSent: false,
+    textFailed: false,
     tilesSent: 0,
     tilesFailed: 0,
     tilesSkippedMemo: 0,
@@ -146,8 +149,11 @@ export async function sendFrame(
       INFO_TEXT_CONTAINER.name,
       frame.infoText
     );
-    if (ok) lastInfoTextSent = frame.infoText;
+    // After a failure the panel's content is unknown (a timed-out write may still
+    // land), so forget the last text too: going back to it must send again.
+    lastInfoTextSent = ok ? frame.infoText : null;
     stats.textSent = ok;
+    stats.textFailed = !ok;
   }
 
   if (options.images === false) return stats;
@@ -186,13 +192,15 @@ export async function sendFrame(
     }
     // Only memoize a tile the glasses actually took. The bridge returns null when the SDK
     // call threw, and a non-success result when the write failed; recording either would
-    // mark stale pixels as current, and nothing retries until that tile's bytes change --
-    // so a failed last write would leave the wrong board up indefinitely.
+    // mark stale pixels as current and leave the wrong board up indefinitely. The older
+    // entry goes too: a timed-out write may still land, so if the board then returns to
+    // the previous bytes, a kept entry would skip the send that puts them back.
     const result = await hub.updateImage(packImage(tile.id, tile.name, png));
     if (result === ImageRawDataUpdateResult.success) {
       lastSentByTile.set(id, png);
       stats.tilesSent += 1;
     } else {
+      lastSentByTile.delete(id);
       stats.tilesFailed += 1;
     }
   }

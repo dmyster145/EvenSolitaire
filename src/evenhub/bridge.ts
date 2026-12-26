@@ -1,12 +1,14 @@
 /**
  * Even Hub SDK wrapper: thin, sequential, no retries.
  * Delegates BLE reconnect and queueing to the SDK + native Even App layer.
+ * Every awaited call has a time limit (SDK_CALL_TIMEOUT_MS): the scheduler runs
+ * one frame at a time, so a call that never answers would end all drawing.
  *
  * Pattern modeled on weather-even-g2:
  *  - waitForEvenAppBridge() with a 6s timeout (mock-mode fallback)
  *  - Sequential awaited updateImage / updateText (caller serializes)
  *  - onEvent returns an unsubscribe handle
- *  - No watchdogs, no priority, no abandonment logic
+ *  - No watchdogs, no priority; re-sending a failed frame is bootstrap's job
  */
 import {
   waitForEvenAppBridge,
@@ -190,6 +192,17 @@ export type EvenHubEventHandler = (event: EvenHubEvent) => void;
 
 const BRIDGE_INIT_TIMEOUT_MS = 6000;
 
+/**
+ * Limit for one SDK call. Well above the slowest healthy-but-congested send
+ * measured (2620ms, see congestion.ts), so only a call that is not coming back
+ * trips it. A call over the limit counts as failed and its late answer is ignored.
+ *
+ * The SDK has no way to cancel a call: one we gave up on may still be in the host
+ * when the next one starts. That overlap is the accepted price for a slow or lost
+ * answer not blocking all drawing for good.
+ */
+export const SDK_CALL_TIMEOUT_MS = 8000;
+
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`${label}: timeout after ${ms}ms`)), ms);
@@ -204,6 +217,11 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
       }
     );
   });
+}
+
+/** One SDK call under SDK_CALL_TIMEOUT_MS; rejects on timeout, so callers' catch paths cover it. */
+function limited<T>(promise: Promise<T>, label: string): Promise<T> {
+  return withTimeout(promise, SDK_CALL_TIMEOUT_MS, label);
 }
 
 export class EvenHubBridge {
@@ -265,7 +283,10 @@ export class EvenHubBridge {
     const startMs = perfEnabled ? perfNowMs() : 0;
     let success = false;
     try {
-      const result = await this.bridge.createStartUpPageContainer(container);
+      const result = await limited(
+        this.bridge.createStartUpPageContainer(container),
+        "createStartUpPageContainer"
+      );
       success = result === 0;
       if (!success) error("[EvenHubBridge] createStartUpPageContainer failed:", result);
       return success;
@@ -289,7 +310,7 @@ export class EvenHubBridge {
     const startMs = perfEnabled ? perfNowMs() : 0;
     let ok = false;
     try {
-      ok = await this.bridge.rebuildPageContainer(container);
+      ok = await limited(this.bridge.rebuildPageContainer(container), "rebuildPageContainer");
       return ok;
     } catch (err) {
       error("[EvenHubBridge] rebuildPageContainer error:", err);
@@ -313,7 +334,7 @@ export class EvenHubBridge {
     const startMs = perfNowMs();
     let result: ImageRawDataUpdateResult | null = null;
     try {
-      result = await this.bridge.updateImageRawData(data);
+      result = await limited(this.bridge.updateImageRawData(data), "updateImageRawData");
       return result;
     } catch (err) {
       error("[EvenHubBridge] updateImageRawData error:", err);
@@ -343,8 +364,9 @@ export class EvenHubBridge {
     const startMs = perfEnabled ? perfNowMs() : 0;
     let ok = false;
     try {
-      ok = await this.bridge.textContainerUpgrade(
-        new TextContainerUpgrade({ containerID, containerName, content })
+      ok = await limited(
+        this.bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID, containerName, content })),
+        "textContainerUpgrade"
       );
       return ok;
     } catch (err) {
@@ -384,7 +406,7 @@ export class EvenHubBridge {
   async showExitUI(): Promise<void> {
     if (!this.bridge) return;
     try {
-      await this.bridge.shutDownPageContainer(1);
+      await limited(this.bridge.shutDownPageContainer(1), "shutDownPageContainer(1)");
     } catch (err) {
       error("[EvenHubBridge] shutDownPageContainer(1) error:", err);
     }
@@ -395,7 +417,7 @@ export class EvenHubBridge {
     maybeLogSendStats(true);
     if (!this.bridge) return;
     try {
-      await this.bridge.shutDownPageContainer(0);
+      await limited(this.bridge.shutDownPageContainer(0), "shutDownPageContainer(0)");
     } catch (err) {
       error("[EvenHubBridge] shutDownPageContainer error:", err);
     }

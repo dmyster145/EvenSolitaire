@@ -45,7 +45,7 @@ jobs:
         run: npm ci
 
       - name: Install coverage provider
-        run: npm install --no-save @vitest/coverage-v8@2.1.9
+        run: npm install --no-save @vitest/coverage-v8@4.1.7
 
       - name: Run coverage
         env:

@@ -2,10 +2,13 @@
  * Minimal bootstrap (weather-even-g2-style):
  *   1. Initialise bridge (6s timeout, mock-mode fallback inside bridge).
  *   2. Restore saved game, build store.
- *   3. setupPage once; populate activeContainerIds.
+ *   3. setupPage once, falling back to a rebuild (a WebView reload finds the old page
+ *      still registered); populate activeContainerIds. If the page is still missing,
+ *      each user input tries the rebuild again.
  *   4. Subscribe events behind a single re-entrancy boolean.
  *   5. store.subscribe → scheduler.schedule (single-in-flight + queue-one-more);
- *      navigation-only changes debounce image tiles (text stays live).
+ *      navigation-only changes debounce image tiles (text stays live). A frame with a
+ *      failed send is re-sent on a short timer, a few times, without waiting for input.
  *   6. Debounced autosave on game/setting change.
  *   7. DISMISS_MESSAGE timer driven by transient ui.message state.
  *
@@ -61,6 +64,12 @@ const IMAGE_COOLDOWN_MS = 250;
 const CONGESTED_IMAGE_COOLDOWN_MS = 750;
 /** Delay before flushing tiles a congested (maxTiles-capped) frame left unsent. */
 const CONGESTED_REFLUSH_DELAY_MS = 400;
+/**
+ * Waits before re-sending a frame whose text or tiles failed or timed out. They add
+ * up to 55 s because congestion lasts 30-70 s (see congestion.ts). After the last one
+ * nothing more is tried until the next state change.
+ */
+const RESEND_DELAYS_MS: ReadonlyArray<number> = [1000, 3000, 6000, 15_000, 30_000];
 
 /** Resolve an OsEventTypeList value to its enum name for log lines. */
 function eventTypeName(et: number | undefined): string {
@@ -126,6 +135,9 @@ export async function initApp(): Promise<void> {
   let imageDeferred = false;
   let renderSeq = 0;
   let imageCooldownTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Re-sends used since the last state change or fully delivered frame. */
+  let resendCount = 0;
+  let shutdownStarted = false;
 
   const scheduler = createScheduler(async () => {
     try {
@@ -139,6 +151,7 @@ export async function initApp(): Promise<void> {
   });
 
   async function renderAndSendOnce(): Promise<void> {
+    if (shutdownStarted) return;
     const perfEnabled = isPerfLoggingEnabled();
     const frameStartMs = perfEnabled ? perfNowMs() : 0;
     const inputTrace = perfEnabled ? getLastInputTrace() : null;
@@ -161,16 +174,21 @@ export async function initApp(): Promise<void> {
         maxTiles: isLinkCongested() ? 1 : undefined,
       });
       imageDeferred = renderSeq !== startSeq || stats.tilesRemaining > 0;
-      if (stats.tilesRemaining > 0 && !imageCooldownTimer) {
-        // Congested partial flush with the user possibly idle: nothing else
-        // would push the remaining tiles, so arm a delayed follow-up. Each
-        // partial flush re-arms until the frame is fully on the glasses.
-        imageCooldownTimer = setTimeout(() => {
-          imageCooldownTimer = null;
-          suppressImages = false;
-          if (imageDeferred) scheduler.schedule();
-        }, CONGESTED_REFLUSH_DELAY_MS);
-      }
+    }
+    // hub.isReady(): without a bridge (browser/dev) every send "fails"; don't chase those.
+    if (hub.isReady() && (stats.textFailed || stats.tilesFailed > 0)) {
+      // The send memo has no entry for what failed, so another run sends exactly
+      // that. A newer state already has its own run queued. This also replaces the
+      // congested re-flush below, which would retry a failing tile without end.
+      imageDeferred = true;
+      if (renderSeq === startSeq) armResend();
+    } else if (stats.tilesRemaining > 0) {
+      // Congested partial flush with the user possibly idle: nothing else
+      // would push the remaining tiles, so arm a delayed follow-up. Each
+      // partial flush re-arms until the frame is fully on the glasses.
+      if (!imageCooldownTimer) armImageFlush(CONGESTED_REFLUSH_DELAY_MS);
+    } else if (!imageDeferred) {
+      resendCount = 0;
     }
     if (perfEnabled) {
       const endMs = perfNowMs();
@@ -197,6 +215,29 @@ export async function initApp(): Promise<void> {
       clearTimeout(imageCooldownTimer);
       imageCooldownTimer = null;
     }
+  }
+
+  /**
+   * One timer serves the navigation cooldown, the congested re-flush and the
+   * re-send of failed parts, so they can never run against each other.
+   */
+  function armImageFlush(delayMs: number, isResend = false): void {
+    clearImageCooldownTimer();
+    if (shutdownStarted) return;
+    imageCooldownTimer = setTimeout(() => {
+      imageCooldownTimer = null;
+      // Leaving the exit dialog rebuilds the page and repaints everything.
+      if (isResend && exitDialogPending) return;
+      suppressImages = false;
+      if (imageDeferred) scheduler.schedule();
+    }, delayMs);
+  }
+
+  function armResend(): void {
+    // A pending flush (navigation cooldown) already covers what failed.
+    if (imageCooldownTimer || resendCount >= RESEND_DELAYS_MS.length) return;
+    armImageFlush(RESEND_DELAYS_MS[resendCount]!, true);
+    resendCount += 1;
   }
 
   // Force an image-inclusive render+send now (first paint, asset-ready,
@@ -227,15 +268,26 @@ export async function initApp(): Promise<void> {
   // rebuilds into the win-animation layout (and back), and the exit dialog rebuilds too, so
   // the live-container set below is a snapshot that later swaps replace -- it is briefly
   // emptied mid-swap. Read it, never assume it stays ALL_CONTAINER_IDS.
-  const setupOk = await hub.setupPage(composeStartupPage());
-  if (setupOk || !hub.isReady()) {
+  //
+  // The startup create works once per glasses session: after a WebView reload it is
+  // refused because the previous page is still registered. A rebuild with the same
+  // containers and menu takes that page over. (Seen on G2 hardware in our other apps;
+  // the SDK docs do not mention it.)
+  let setupOk = await hub.setupPage(composeStartupPage());
+  if (!setupOk && hub.isReady()) setupOk = await hub.rebuildPage(composeInputModePage());
+  /** One of our pages has come up; until then nothing may be sent. */
+  let pageUp = setupOk || !hub.isReady();
+  /** The last create/rebuild failed: rebuild on the next user input. */
+  let pageNeedsRebuild = !pageUp;
+  let pageRepair: Promise<void> | null = null;
+  if (pageUp) {
     // Populate the live-container set so sendFrame writes through.
     // When the bridge isn't ready (browser/dev), we still allow rendering for tests.
     resetActiveContainers(ALL_CONTAINER_IDS);
     resetSendMemo();
     resetFrameMemo();
   } else {
-    logError("[Solitaire] setupPage failed — display will not update until next launch.");
+    logError("[Solitaire] page setup failed — retrying on the next input.");
   }
 
   // Dev compressMode A/B: take over the session as a dedicated send-latency rig
@@ -287,6 +339,8 @@ export async function initApp(): Promise<void> {
     }
     if (!isKeepAliveActive()) activateKeepAlive();
     store.dispatch(action);
+    // After the dispatch: if this input started a page swap, that swap is the rebuild.
+    if (pageNeedsRebuild) repairPage();
   });
   const unsubscribeEvents = hub.onEvent((event: EvenHubEvent) => {
     // Log EVERY incoming host event before any guard/mapping: correlating
@@ -338,13 +392,7 @@ export async function initApp(): Promise<void> {
   }
 
   async function rebuildAndRenderOnCancel(): Promise<void> {
-    const ok = await hub.rebuildPage(composeInputModePage());
-    if (!ok && hub.isReady()) {
-      logError("[Solitaire] rebuildPage on exit cancel failed.");
-    }
-    resetActiveContainers(ALL_CONTAINER_IDS);
-    resetSendMemo();
-    resetFrameMemo();
+    await rebuildCurrentPage();
     scheduleWithImages();
   }
 
@@ -406,18 +454,46 @@ export async function initApp(): Promise<void> {
   ): Promise<void> {
     resetActiveContainers([]);
     const ok = await hub.rebuildPage(page);
-    if (!ok && hub.isReady()) {
-      logError("[Solitaire] rebuildPage for win-animation swap failed.");
+    pageNeedsRebuild = !ok && hub.isReady();
+    if (pageNeedsRebuild) {
+      logError("[Solitaire] rebuildPage failed — retrying on the next input.");
+      // No page of ours has ever come up, so there is nothing to send to.
+      if (!pageUp) return;
     }
+    pageUp = true;
     resetActiveContainers(containerIds);
     resetSendMemo();
     resetFrameMemo();
+  }
+
+  function rebuildCurrentPage(): Promise<void> {
+    return winAnimationPageActive
+      ? swapToPage(composeWinAnimationPage(), WIN_ANIMATION_CONTAINER_IDS)
+      : swapToPage(composeInputModePage(), ALL_CONTAINER_IDS);
+  }
+
+  /** Rebuild the current layout after a failed create or swap. One attempt at a time. */
+  function repairPage(): void {
+    if (pageRepair || winAnimationPageSwapInFlight || exitDialogPending || shutdownStarted) return;
+    pageRepair = (async () => {
+      // Never rebuild under a frame still being sent. With no live containers that
+      // frame drops its remaining tiles, so this waits for one send at most.
+      resetActiveContainers([]);
+      await scheduler.idle();
+      // Still flagged, so the next input tries again.
+      if (exitDialogPending || shutdownStarted) return;
+      await rebuildCurrentPage();
+      scheduleWithImages();
+    })().finally(() => {
+      pageRepair = null;
+    });
   }
 
   async function syncWinAnimationPage(useAnimationPage: boolean): Promise<void> {
     if (winAnimationPageSwapInFlight || useAnimationPage === winAnimationPageActive) return;
     winAnimationPageSwapInFlight = true;
     try {
+      if (pageRepair) await pageRepair;
       if (useAnimationPage) {
         await swapToPage(composeWinAnimationPage(), WIN_ANIMATION_CONTAINER_IDS);
         winAnimationPageActive = true;
@@ -447,6 +523,7 @@ export async function initApp(): Promise<void> {
     }
 
     const winAnimationChanged = state.ui.winAnimation !== prevState.ui.winAnimation;
+    resendCount = 0;
 
     if (gameOrSettingsChanged || winAnimationChanged) {
       // Material change (move/draw/setting), or an animation tick: show the board
@@ -462,12 +539,7 @@ export async function initApp(): Promise<void> {
       renderSeq += 1;
       suppressImages = true;
       scheduler.schedule();
-      clearImageCooldownTimer();
-      imageCooldownTimer = setTimeout(() => {
-        imageCooldownTimer = null;
-        suppressImages = false;
-        if (imageDeferred) scheduler.schedule();
-      }, isLinkCongested() ? CONGESTED_IMAGE_COOLDOWN_MS : IMAGE_COOLDOWN_MS);
+      armImageFlush(isLinkCongested() ? CONGESTED_IMAGE_COOLDOWN_MS : IMAGE_COOLDOWN_MS);
     }
 
     // Auto-play the cascade on a win, after holding the finished board so the
@@ -568,10 +640,12 @@ export async function initApp(): Promise<void> {
     }
   }
 
-  let shutdownStarted = false;
   async function shutdown(): Promise<void> {
     if (shutdownStarted) return;
     shutdownStarted = true;
+    // Drop the in-flight frame's remaining tiles, so draining the scheduler waits
+    // for one send at most (each has a time limit).
+    renderSeq += 1;
     if (pendingMessageDismiss) {
       clearTimeout(pendingMessageDismiss);
       pendingMessageDismiss = null;

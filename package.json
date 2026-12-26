@@ -28,5 +28,10 @@
   },
   "engines": {
     "node": ">=20.19.0"
+  },
+  "overrides": {
+    "@evenrealities/evenhub-cli": {
+      "typescript": "$typescript"
+    }
   }
 }

@@ -20,6 +20,8 @@ import { isPerfLoggingEnabled, perfLog, perfNowMs } from "../perf/log";
 export interface Scheduler {
   schedule(): void;
   isBusy(): boolean;
+  /** Resolves once nothing is in flight, follow-up included. Does not stop later runs. */
+  idle(): Promise<void>;
   shutdown(): Promise<void>;
 }
 
@@ -120,6 +122,11 @@ export function createScheduler(run: () => Promise<void>): Scheduler {
     },
     isBusy(): boolean {
       return inFlight != null;
+    },
+    async idle(): Promise<void> {
+      while (inFlight) {
+        await inFlight.catch(() => undefined);
+      }
     },
     async shutdown(): Promise<void> {
       // Drain: wait for in-flight + any follow-up the in-flight's finally

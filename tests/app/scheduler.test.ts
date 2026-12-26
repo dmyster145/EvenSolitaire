@@ -43,6 +43,31 @@ describe("scheduler (single-in-flight + queue-one-more)", () => {
     expect(run).toHaveBeenCalledTimes(2);
   });
 
+  it("idle() waits for the run in flight and its follow-up, and leaves the scheduler usable", async () => {
+    const runs = [deferred<void>(), deferred<void>()];
+    let calls = 0;
+    const s = createScheduler(async () => {
+      await runs[calls++]?.promise;
+    });
+    await s.idle(); // nothing in flight
+
+    const settled = vi.fn();
+    s.schedule();
+    s.schedule();
+    void s.idle().then(settled);
+    runs[0]!.reject(new Error("a failed run counts as finished"));
+    await new Promise((r) => setTimeout(r));
+    expect(calls).toBe(2);
+    expect(settled).not.toHaveBeenCalled();
+    runs[1]!.resolve();
+    await new Promise((r) => setTimeout(r));
+    expect(settled).toHaveBeenCalledTimes(1);
+
+    s.schedule();
+    await s.shutdown();
+    expect(calls).toBe(3);
+  });
+
   it("does not run a follow-up if no schedule() arrived during the in-flight run", async () => {
     const d = deferred<void>();
     let calls = 0;
