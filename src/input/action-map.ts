@@ -10,7 +10,7 @@ import {
   type MenuItemClickEvent,
 } from "@evenrealities/even_hub_sdk";
 import { isScrollDebounced } from "./debounce";
-import { tryConsumeTap, isScrollSuppressed } from "./gestures";
+import { hasRecentPlainTap, tryConsumeTap, isScrollSuppressed } from "./gestures";
 import type { Action } from "../state/actions";
 import type { AppState } from "../state/types";
 import { focusTargetToDest } from "../state/ui-mode";
@@ -56,7 +56,6 @@ function mapListEvent(event: List_ItemEvent, state: AppState): Action | null {
       if (!tryConsumeTap("tap")) return null;
       return tapAction(state);
     case OsEventTypeList.DOUBLE_CLICK_EVENT:
-      if (!tryConsumeTap("double")) return null;
       return doubleTapAction(state);
     default:
       if (event.currentSelectItemIndex != null && (et === undefined || (et as number) === 0)) {
@@ -80,7 +79,6 @@ function mapTextEvent(event: Text_ItemEvent, state: AppState): Action | null {
       if (!tryConsumeTap("tap")) return null;
       return tapAction(state);
     case OsEventTypeList.DOUBLE_CLICK_EVENT:
-      if (!tryConsumeTap("double")) return null;
       return doubleTapAction(state);
     default:
       if (et == null) {
@@ -104,7 +102,6 @@ function mapSysEvent(event: Sys_ItemEvent, state: AppState): Action | null {
       if (!tryConsumeTap("tap")) return null;
       return tapAction(state);
     case OsEventTypeList.DOUBLE_CLICK_EVENT:
-      if (!tryConsumeTap("double")) return null;
       return doubleTapAction(state);
     default:
       if (et == null) {
@@ -153,9 +150,12 @@ function tapAction(state: AppState): Action | null {
 }
 
 function doubleTapAction(state: AppState): Action | null {
-  // The OS owns the action menu; the only overlay we still draw is the reset
-  // confirm, which a double-tap dismisses. Otherwise double-tap is a no-op.
+  // The touchpad can report the first half as a tap that selects a card.
+  // Read it before consuming the double-tap replaces the last accepted gesture.
+  const precededByTap = hasRecentPlainTap();
+  if (!tryConsumeTap("double")) return null;
   if (state.ui.menuOpen) return { type: "TOGGLE_MENU" };
-  if (state.ui.mode === "select_destination") return { type: "CANCEL_SELECTION" };
-  return null;
+  if (state.ui.winAnimation?.phase === "playing") return { type: "WIN_ANIMATION_SKIP" };
+  if (state.ui.mode === "select_destination" && !precededByTap) return { type: "CANCEL_SELECTION" };
+  return { type: "OPEN_EXIT_APP_UI" };
 }

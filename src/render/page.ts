@@ -6,7 +6,7 @@
  * gesture-capture container that events actually land on.
  *
  * rebuildPage is NOT confined to boot: swapToPage fires it on every entry to and exit from the
- * animation layout, and the exit dialog rebuilds too. The animation is reachable mid-game with
+ * animation layout. The animation is reachable mid-game with
  * no win via the menu's "Play Animation", so a rebuild can happen at any point in a session --
  * which is why the live-container set has to be reset around each swap rather than assumed.
  */

@@ -75,13 +75,13 @@ Solitaire/
 
 4. **Try it**
    - On your **phone:** Open the same URL in a browser to see the [help/docs page](index.html).
-   - On your **glasses:** Scroll to move focus, tap to draw/select/place, double-tap to cancel a selection. Open the options menu with the G2 system-menu gesture — a short press, then a long press — for Move Assist, Draw Card, Play Animation, and Reset.
+   - On your **glasses:** Scroll to move focus and tap to draw, select, or place cards. Double-tap to cancel a selection or skip the win animation. Otherwise, double-tap on the board to open the glasses' exit dialog. Open the options menu with the G2 system-menu gesture — a short press, then a long press — for Move Assist, Draw Card, Play Animation, and Reset.
 
 ## Usage on the glasses
 
 - **Scroll:** Move focus across piles, move destination focus while carrying cards, or move between the Reset confirm's `Yes`/`No`.
 - **Tap:** Draw from stock, pick a source pile, place cards, confirm the Reset prompt, or start a new game after a win.
-- **Double-tap:** Cancel a selection while carrying cards, or close the Reset confirm.
+- **Double-tap:** Close the Reset confirm, skip the win animation, or cancel a selection. Otherwise, open the glasses' exit dialog.
 - **Options menu:** The G2 **system menu** (opened with its own gesture: a short press, then a long press) hosts Move Assist, Draw Card, Play Animation, and Reset. It's drawn by the glasses OS; pick an option and Solitaire runs it.
 
 ## Scripts

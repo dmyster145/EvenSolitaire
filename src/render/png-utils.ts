@@ -151,7 +151,6 @@ let pngEncodePerfMaxEncodeMs = 0;
 let pngEncodePerfMaxTotalMs = 0;
 let pngEncodePerfSlowCount = 0;
 let pngEncodePerfLabels = new Map<string, number>();
-const pngBytesUint8Cache = new WeakMap<number[], Uint8Array<ArrayBuffer>>();
 const pngBytesHashCache = new WeakMap<PngBytes, number>();
 const EMPTY_PNG_UINT8 = new Uint8Array(0);
 
@@ -233,29 +232,6 @@ function recordPngEncodePerf(sample: PngEncodePerfSample): void {
   pngEncodeMaxPending = pngEncodePendingCount;
 }
 
-function canvasToBlobPng(canvas: HTMLCanvasElement): Promise<Blob | null> {
-  return new Promise((resolve) => {
-    canvas.toBlob(
-      (blob) => resolve(blob),
-      "image/png"
-    );
-  });
-}
-
-function arrayBufferToNumberArray(buffer: ArrayBuffer): number[] {
-  const bytes = new Uint8Array(buffer);
-  const out = new Array<number>(bytes.length);
-  let hash = FNV32_OFFSET;
-  for (let i = 0; i < bytes.length; i += 1) {
-    const value = bytes[i]!;
-    out[i] = value;
-    hash ^= value;
-    hash = Math.imul(hash, FNV32_PRIME);
-  }
-  pngBytesHashCache.set(out, hash >>> 0);
-  return out;
-}
-
 function arrayBufferToUint8Array(buffer: ArrayBuffer): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(buffer);
   let hash = FNV32_OFFSET;
@@ -266,47 +242,6 @@ function arrayBufferToUint8Array(buffer: ArrayBuffer): Uint8Array<ArrayBuffer> {
   pngBytesHashCache.set(bytes, hash >>> 0);
   return bytes;
 }
-
-function numberArrayToUint8Array(bytes: number[]): Uint8Array<ArrayBuffer> {
-  const cached = pngBytesUint8Cache.get(bytes);
-  if (cached && cached.length === bytes.length) return cached;
-  const out = Uint8Array.from(bytes);
-  pngBytesUint8Cache.set(bytes, out);
-  return out;
-}
-
-
-function closeImageBitmapSafe(bitmap: ImageBitmap | null | undefined): void {
-  if (!bitmap) return;
-  try {
-    bitmap.close();
-  } catch {
-    // Best effort cleanup only.
-  }
-}
-
-async function blobToArrayBuffer(blob: Blob): Promise<ArrayBuffer> {
-  if (typeof blob.arrayBuffer === "function") {
-    return await blob.arrayBuffer();
-  }
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      resolve(reader.result as ArrayBuffer);
-    };
-    reader.readAsArrayBuffer(blob);
-  });
-}
-
-async function blobToNumberArray(blob: Blob): Promise<number[]> {
-  return arrayBufferToNumberArray(await blobToArrayBuffer(blob));
-}
-
-async function blobToUint8Array(blob: Blob): Promise<Uint8Array> {
-  return arrayBufferToUint8Array(await blobToArrayBuffer(blob));
-}
-
-
 
 /**
  * Build a fixed 16-entry greyscale palette for 4-bit indexed PNG.

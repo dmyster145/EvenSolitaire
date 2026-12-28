@@ -226,7 +226,7 @@ export async function initApp(): Promise<void> {
     if (shutdownStarted) return;
     imageCooldownTimer = setTimeout(() => {
       imageCooldownTimer = null;
-      // Leaving the exit dialog rebuilds the page and repaints everything.
+      // The dialog dismissal or its timeout repaints everything.
       if (isResend && exitDialogPending) return;
       suppressImages = false;
       if (imageDeferred) scheduler.schedule();
@@ -265,9 +265,9 @@ export async function initApp(): Promise<void> {
   whenCardSuitAssetsReady(onAssetReady);
 
   // Set up the glasses page. This is the gameplay layout, not the only one: swapToPage
-  // rebuilds into the win-animation layout (and back), and the exit dialog rebuilds too, so
-  // the live-container set below is a snapshot that later swaps replace -- it is briefly
-  // emptied mid-swap. Read it, never assume it stays ALL_CONTAINER_IDS.
+  // rebuilds into the win-animation layout (and back), so the live-container set below
+  // is a snapshot that later swaps replace. It is briefly emptied mid-swap.
+  // Read it, never assume it stays ALL_CONTAINER_IDS.
   //
   // The startup create works once per glasses session: after a WebView reload it is
   // refused because the previous page is still registered. A rebuild with the same
@@ -303,19 +303,24 @@ export async function initApp(): Promise<void> {
 
   // ----- input -----
   // ----- exit dialog state -----
-  // shutDownPageContainer(1) fires FOREGROUND_ENTER when the dialog appears and
-  // FOREGROUND_EXIT when the user taps "No" — inverted vs. a real background event.
-  // The flag prevents treating "No" as an app-backgrounded pause/freeze.
+  // The page stays live under shutDownPageContainer(1). The host can repeat
+  // FOREGROUND_ENTER on opening and FOREGROUND_EXIT when the user taps "No".
+  let lastExitDialogOpen: number | null = null;
   let exitDialogPending = false;
   let exitDialogSafetyTimeout: ReturnType<typeof setTimeout> | null = null;
 
-  function armExitDialog(): void {
+  function openExitDialog(): void {
+    if (shutdownStarted) return;
+    const now = Date.now();
+    if (lastExitDialogOpen !== null && now - lastExitDialogOpen < 1000) return;
+    lastExitDialogOpen = now;
+    if (store.getState().ui.mode === "select_destination") {
+      store.dispatch({ type: "CANCEL_SELECTION" });
+    }
     exitDialogPending = true;
     if (exitDialogSafetyTimeout) clearTimeout(exitDialogSafetyTimeout);
-    exitDialogSafetyTimeout = setTimeout(() => {
-      exitDialogPending = false;
-      exitDialogSafetyTimeout = null;
-    }, 20_000);
+    exitDialogSafetyTimeout = setTimeout(restoreAfterExitDialog, 20_000);
+    void hub.showExitUI();
   }
 
   function clearExitDialog(): void {
@@ -326,6 +331,18 @@ export async function initApp(): Promise<void> {
     }
   }
 
+  function restoreAfterExitDialog(): void {
+    if (!exitDialogPending) return;
+    clearExitDialog();
+    if (pageNeedsRebuild) {
+      repairPage();
+      return;
+    }
+    // Resend every tile while preserving the cascade's accumulated trail.
+    resetSendMemo();
+    scheduleWithImages();
+  }
+
   const guardedEventHandler = createEventGuard<EvenHubEvent>((event) => {
     handleSystemSysEvent(event);
     const action = mapEvenHubEvent(event, store.getState());
@@ -333,8 +350,7 @@ export async function initApp(): Promise<void> {
     if (isPerfLoggingEnabled()) recordInput(action.type);
     if (action.type === "NEW_GAME") resetTapCooldown();
     if (action.type === "OPEN_EXIT_APP_UI") {
-      armExitDialog();
-      void hub.showExitUI();
+      openExitDialog();
       return;
     }
     if (!isKeepAliveActive()) activateKeepAlive();
@@ -372,28 +388,9 @@ export async function initApp(): Promise<void> {
       return;
     }
 
-    if (exitDialogPending) {
-      if (et === OsEventTypeList.FOREGROUND_ENTER_EVENT) {
-        // Dialog appeared. Containers are dead — clear the active set so any stray
-        // renders (blink timer etc.) don't try to send to dead containers.
-        // Pre-rebuild in the background so containers are live before "No" fires.
-        resetActiveContainers([]);
-        void hub.rebuildPage(composeInputModePage());
-        return;
-      }
-      if (et === OsEventTypeList.FOREGROUND_EXIT_EVENT) {
-        // "No" tapped — dialog dismissed. Rebuild unconditionally (covers the case
-        // where the FOREGROUND_ENTER pre-rebuild hadn't completed), then restore display.
-        clearExitDialog();
-        void rebuildAndRenderOnCancel();
-        return;
-      }
+    if (et === OsEventTypeList.FOREGROUND_EXIT_EVENT) {
+      restoreAfterExitDialog();
     }
-  }
-
-  async function rebuildAndRenderOnCancel(): Promise<void> {
-    await rebuildCurrentPage();
-    scheduleWithImages();
   }
 
   // ----- store effects: render + autosave + message dismiss + image cooldown -----

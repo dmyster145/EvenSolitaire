@@ -20,6 +20,8 @@ function newHost() {
     saved: "",
     images: 0,
     rebuilds: 0,
+    frameResets: 0,
+    shutdownModes: [] as number[],
     /** Number of upcoming image sends to refuse. */
     failImages: 0,
   };
@@ -47,7 +49,10 @@ vi.mock("@evenrealities/even_hub_sdk", async (original) => ({
       return host.live.has(id) ? "success" : "sendFailed";
     },
     textContainerUpgrade: async ({ containerID: id }: { containerID: number }) => host.live.has(id),
-    shutDownPageContainer: async () => true,
+    shutDownPageContainer: async (mode: number) => {
+      host.shutdownModes.push(mode);
+      return true;
+    },
     setLocalStorage: async () => true,
     getLocalStorage: async () => host.saved,
     onEvenHubEvent: (handler: (e: HostEvent) => void) => {
@@ -60,7 +65,9 @@ vi.mock("@evenrealities/even_hub_sdk", async (original) => ({
 }));
 
 vi.mock("../../src/render/frame", () => ({
-  resetFrameMemo: () => {},
+  resetFrameMemo: () => {
+    host.frameResets += 1;
+  },
   renderFrame: async (state: AppState) => {
     host.frames += 1;
     host.states.push(state);
@@ -168,23 +175,40 @@ describe("win board hold", () => {
   });
 });
 
-describe("exit dialog safety timeout", () => {
-  it("rebuilds the page on FOREGROUND_ENTER while the dialog is pending, but not after 20 s of silence", async () => {
+describe("exit dialog", () => {
+  it("cancels the selection made by the first half of a quick double-tap", async () => {
     await boot();
-    menu("Exit");
-    const base = host.rebuilds;
+    menu("Draw Card");
+    await wait(500);
+    swipe();
+    await wait(500);
+    system(EV.CLICK_EVENT);
+    await wait(150);
+    expect(lastState().ui.mode).toBe("select_destination");
+    system(EV.DOUBLE_CLICK_EVENT);
+    await wait(500);
+    expect(host.shutdownModes).toEqual([1]);
+    expect(lastState().ui.mode).toBe("browse");
+    expect(lastState().ui.selection).toEqual({});
+  });
 
-    // Within the window the dialog's FOREGROUND_ENTER pre-rebuilds the page.
-    await wait(5000);
+  it("preserves the cascade trail when No follows a double-tap during the win hold", async () => {
+    host.saved = wonSave();
+    await boot();
+    swipe();
+    await wait(500);
+    expect(lastState().ui.winBoardHold).toBe(true);
+    system(EV.DOUBLE_CLICK_EVENT);
     system(EV.FOREGROUND_ENTER_EVENT);
-    await wait(100);
-    expect(host.rebuilds).toBe(base + 1);
-
-    // Nobody answered: the flag expires, and the same event is an ordinary host event again.
-    await wait(21_000);
-    system(EV.FOREGROUND_ENTER_EVENT);
-    await wait(100);
-    expect(host.rebuilds).toBe(base + 1);
+    await wait(WIN_BOARD_HOLD_MS);
+    expect(host.shutdownModes).toEqual([1]);
+    expect(lastState().ui.winAnimation?.phase).toBe("playing");
+    const resets = host.frameResets;
+    const images = host.images;
+    system(EV.FOREGROUND_EXIT_EVENT);
+    await wait(1);
+    expect(host.frameResets).toBe(resets);
+    expect(host.images).toBe(images + 4);
   });
 });
 

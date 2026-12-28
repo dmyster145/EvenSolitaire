@@ -24,15 +24,6 @@ function getMenuHudLines(state: AppState): string[] {
   return lines;
 }
 
-
-function focusLabelFromIndex(index: number): string {
-  if (index === 0) return "Stock";
-  if (index === 1) return "Waste";
-  if (index >= 2 && index < 6) return `F${index - 1}`;
-  if (index >= 6 && index < 13) return `T${index - 5}`;
-  return `#${index}`;
-}
-
 export function getPileView(state: AppState): {
   stockCount: number;
   wasteTop: import("../game/types").Card | null;

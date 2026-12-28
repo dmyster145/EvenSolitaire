@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { OsEventTypeList } from "@evenrealities/even_hub_sdk";
 import { mapEvenHubEvent } from "../../src/input/action-map";
 import { extendTapCooldown, recordTap, resetTapCooldown } from "../../src/input/gestures";
@@ -45,12 +45,6 @@ describe("input action map (menu exit behavior)", () => {
     expect(action).toEqual({ type: "MENU_SELECT" });
   });
 
-  it("double tap with menu open closes the menu (no longer opens ER exit UI)", () => {
-    const state = withUi({ menuOpen: true, menuSelectedIndex: 2 });
-    const action = mapEvenHubEvent(listClick(OsEventTypeList.DOUBLE_CLICK_EVENT), state);
-    expect(action).toEqual({ type: "TOGGLE_MENU" });
-  });
-
   it("tap on win starts a new game", () => {
     const state: AppState = {
       ...withUi({}),
@@ -60,13 +54,67 @@ describe("input action map (menu exit behavior)", () => {
     expect(action).toEqual({ type: "NEW_GAME" });
   });
 
-  it("double tap on win is a no-op (menu is invoked by the OS)", () => {
-    const state: AppState = {
-      ...withUi({}),
-      game: { ...initialState.game, won: true },
-    };
-    const action = mapEvenHubEvent(listClick(OsEventTypeList.DOUBLE_CLICK_EVENT), state);
-    expect(action).toBeNull();
+  describe.each([
+    { kind: "list", event: listClick },
+    { kind: "text", event: textEvent },
+    { kind: "sys", event: sysEvent },
+  ])("$kind double tap", ({ event }) => {
+    const doubleTap = (state: AppState) => mapEvenHubEvent(event(OsEventTypeList.DOUBLE_CLICK_EVENT), state);
+    const selected = withUi({
+      mode: "select_destination",
+      selection: { source: focusIndexToTarget(FOCUS_INDEX_FIRST_TABLEAU), selectedCardCount: 1 },
+    });
+    const playing = { phase: "playing" } as AppState["ui"]["winAnimation"];
+
+    it("dismisses the reset confirm even during the cascade", () => {
+      const state = withUi({ menuOpen: true, pendingResetConfirm: true, winAnimation: playing });
+      expect(doubleTap(state)).toEqual({ type: "TOGGLE_MENU" });
+    });
+
+    it("skips the cascade even with a selection", () => {
+      expect(doubleTap(withUi({ ...selected.ui, winAnimation: playing }))).toEqual({ type: "WIN_ANIMATION_SKIP" });
+    });
+
+    it("cancels a selection", () => {
+      expect(doubleTap(selected)).toEqual({ type: "CANCEL_SELECTION" });
+    });
+
+    it.each([
+      { delay: 199, type: "OPEN_EXIT_APP_UI" },
+      { delay: 200, type: "CANCEL_SELECTION" },
+    ])("returns $type $delay ms after a plain tap", ({ delay, type }) => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+      try {
+        const state = withUi({ focus: focusIndexToTarget(FOCUS_INDEX_FIRST_TABLEAU) });
+        expect(mapEvenHubEvent(event(OsEventTypeList.CLICK_EVENT), state)?.type).toBe("SOURCE_SELECT");
+        clock.mockReturnValue(1000 + delay);
+        expect(doubleTap(selected)).toEqual({ type });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("ignores a late copy of the double-tap that cancelled a selection", () => {
+      const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
+      try {
+        expect(doubleTap(selected)).toEqual({ type: "CANCEL_SELECTION" });
+        clock.mockReturnValue(1599);
+        expect(doubleTap(withUi({}))).toBeNull();
+        clock.mockReturnValue(1600);
+        expect(doubleTap(withUi({}))).toEqual({ type: "OPEN_EXIT_APP_UI" });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it("opens the exit dialog on the board", () => {
+      expect(doubleTap(withUi({}))).toEqual({ type: "OPEN_EXIT_APP_UI" });
+    });
+
+    it("opens the exit dialog on win", () => {
+      const state = { ...withUi({}), game: { ...initialState.game, won: true } };
+      expect(doubleTap(state)).toEqual({ type: "OPEN_EXIT_APP_UI" });
+    });
   });
 
   it("tap with menu open on win still selects the menu item", () => {

@@ -521,7 +521,7 @@
 
               <div class="gesture-card">
                 <strong>Double Tap</strong>
-                Cancel an active selection, or close the Reset confirmation.
+                Close the Reset confirmation, skip the win animation, or cancel a card selection. Otherwise, open the glasses' exit dialog.
               </div>
 
               <div class="gesture-card">
@@ -531,7 +531,7 @@
             </div>
 
             <div class="tip">
-              <strong>Note:</strong> The options menu is the glasses' own system menu now, drawn by the OS. Pick an option there and Solitaire runs it. Double-tap no longer opens a menu.
+              <strong>Note:</strong> The glasses draw the options menu. Pick an option there and Solitaire runs it. Double-tap on the board with no card selected to open the glasses' exit dialog.
             </div>
 
             <h3>Tap Behavior by Context</h3>
@@ -583,7 +583,9 @@
             <ul>
               <li>An illegal placement shows <code>Invalid move</code> and returns focus to the source pile</li>
               <li>If a selected source has no legal moves, the info panel shows <code>0 Legal Moves</code></li>
-              <li><strong>Double-tap</strong> cancels the current selection and returns to browsing</li>
+              <li>With a card selected, <strong>double-tap</strong> to cancel and return to browsing</li>
+              <li>During the win animation, <strong>double-tap</strong> to skip it</li>
+              <li>On the board with no card selected, <strong>double-tap</strong> to open the glasses' exit dialog</li>
             </ul>
 
           </div>

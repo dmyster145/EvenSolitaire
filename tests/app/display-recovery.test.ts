@@ -24,7 +24,7 @@ import { nativeMenuItemID, type MenuOption } from "../../src/state/constants";
 
 type HostEvent = Record<string, unknown>;
 type Page = { imageObject: { containerID: number }[]; textObject: { containerID: number }[]; menuObject: unknown };
-type Call = { op: "create" | "rebuild" | "image" | "text" | "shutdown"; at: number; id?: number; content?: string; page?: Page };
+type Call = { op: "create" | "rebuild" | "image" | "text" | "shutdown"; at: number; id?: number; content?: string; page?: Page; mode?: number };
 
 const later = (ms: number, answer: unknown) => new Promise((resolve) => setTimeout(() => resolve(answer), ms));
 /** A call the app has to give up on: it stays in the host, so later calls overlap it. */
@@ -87,7 +87,7 @@ vi.mock("@evenrealities/even_hub_sdk", async (original) => ({
       answer({ op: "image", at: now(), id }, host.onImage(id), () => (host.live.has(id) ? "success" : "sendFailed")),
     textContainerUpgrade: ({ containerID: id, content }: { containerID: number; content: string }) =>
       answer({ op: "text", at: now(), id, content }, host.onText(), () => host.live.has(id)),
-    shutDownPageContainer: () => answer({ op: "shutdown", at: now() }, undefined, () => true),
+    shutDownPageContainer: (mode: number) => answer({ op: "shutdown", at: now(), mode }, undefined, () => true),
     setLocalStorage: async () => true,
     getLocalStorage: async () => "",
     onEvenHubEvent: (handler: (e: HostEvent) => void) => {
@@ -461,6 +461,77 @@ describe("win-animation page swap", () => {
   });
 });
 
+describe("exit dialog", () => {
+  async function expectNextDraw(): Promise<void> {
+    clearCalls();
+    system(EV.CLICK_EVENT);
+    await wait(1000);
+    expect(JSON.parse(ops("text").at(-1)!.content!)[1]).toBe(3);
+    expect(imageIds()).toEqual([IMAGE_TILE_TOP.id, IMAGE_TILE_BOTTOM_LEFT.id, IMAGE_TILE_BOTTOM_RIGHT.id]);
+    expect(ops("rebuild")).toHaveLength(0);
+  }
+
+  it("opens once and repaints once after No despite duplicate host events", async () => {
+    await bootQuiet();
+    system(EV.DOUBLE_CLICK_EVENT);
+    await wait(110);
+    system(EV.DOUBLE_CLICK_EVENT);
+    await wait(110);
+    expect(ops("shutdown").map((call) => call.mode)).toEqual([1]);
+
+    system(EV.FOREGROUND_ENTER_EVENT);
+    await wait(110);
+    system(EV.FOREGROUND_ENTER_EVENT);
+    await wait(110);
+    expect(sends()).toEqual([]);
+    expect(ops("rebuild")).toHaveLength(0);
+
+    system(EV.FOREGROUND_EXIT_EVENT);
+    await wait(110);
+    system(EV.FOREGROUND_EXIT_EVENT);
+    await wait(1000);
+    expect(ops("rebuild")).toHaveLength(0);
+    expect(ops("text")).toHaveLength(1);
+    expect(imageIds()).toEqual([IMAGE_TILE_TOP.id, IMAGE_TILE_BOTTOM_LEFT.id, IMAGE_TILE_BOTTOM_RIGHT.id]);
+    await expectNextDraw();
+  });
+
+  it("ignores another exit request within a second even past the gesture debounce", async () => {
+    await bootQuiet();
+    system(EV.DOUBLE_CLICK_EVENT);
+    await wait(999);
+    system(EV.DOUBLE_CLICK_EVENT);
+    expect(ops("shutdown")).toHaveLength(1);
+    await wait(600);
+    system(EV.DOUBLE_CLICK_EVENT);
+    expect(ops("shutdown")).toHaveLength(2);
+  });
+
+  it("ignores a double-tap that arrives while the app is closing", async () => {
+    await bootQuiet();
+    system(EV.CLICK_EVENT); // a move still to be saved: closing waits for it
+    system(EV.SYSTEM_EXIT_EVENT);
+    system(EV.DOUBLE_CLICK_EVENT);
+    await wait(25_000);
+    expect(ops("shutdown").filter((call) => call.mode === 1)).toEqual([]);
+  });
+
+  it("repaints at 20 s and keeps drawing after No at 25 s", async () => {
+    await bootQuiet();
+    system(EV.DOUBLE_CLICK_EVENT);
+    system(EV.FOREGROUND_ENTER_EVENT);
+    await wait(19_999);
+    expect(sends()).toEqual([]);
+    await wait(5001);
+    system(EV.FOREGROUND_EXIT_EVENT);
+    await wait(1000);
+    expect(ops("rebuild")).toHaveLength(0);
+    expect(ops("text").map((call) => call.at)).toEqual([20_000]);
+    expect(imageIds()).toEqual([IMAGE_TILE_TOP.id, IMAGE_TILE_BOTTOM_LEFT.id, IMAGE_TILE_BOTTOM_RIGHT.id]);
+    await expectNextDraw();
+  });
+});
+
 describe("page bookkeeping", () => {
   /**
    * Leave the animation with the rebuild refused, so the board's page is missing, and
@@ -489,9 +560,13 @@ describe("page bookkeeping", () => {
   }
 
   it("a refused rebuild after a cancelled exit is tried again on the next input", async () => {
-    await bootQuiet();
+    host.onCreate = () => 1;
     host.onRebuild = () => false;
+    await boot();
+    clearCalls();
     await cancelExit();
+    expect(ops("rebuild")).toHaveLength(1);
+    expect(sends()).toEqual([]);
     host.onRebuild = () => undefined;
     clearCalls();
     swipe();
@@ -505,7 +580,10 @@ describe("page bookkeeping", () => {
     host.onRebuild = () => false;
     await boot();
     host.onRebuild = () => undefined;
+    clearCalls();
     await cancelExit();
+    expect(ops("rebuild")).toHaveLength(1);
+    expect(imageIds()).toHaveLength(3);
     clearCalls();
     swipe();
     await wait(1000);
