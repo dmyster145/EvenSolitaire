@@ -15,7 +15,7 @@
  * No watchdogs, no priority queue, no bridge reinit, no flush-stall/hang detection,
  * no idle visual reconcile, no suspension guard. SDK + native layer own BLE health.
  */
-import { OsEventTypeList, type EvenHubEvent } from "@evenrealities/even_hub_sdk";
+import { OsEventTypeList, waitForEvenAppBridge, type EvenHubEvent } from "@evenrealities/even_hub_sdk";
 import { createStore } from "../state/store";
 import { initialState } from "../state/reducer";
 import { EvenHubBridge } from "../evenhub/bridge";
@@ -43,6 +43,7 @@ import { createEventGuard } from "./event-guard";
 import { mapEvenHubEvent } from "../input/action-map";
 import { resetTapCooldown } from "../input/gestures";
 import { loadGame, saveGame } from "../storage/save-game";
+import type { ThemeSdk } from "../storage/theme-storage";
 import { whenCardAssetsReady, whenCardSuitAssetsReady } from "../render/card-canvas";
 import { activateKeepAlive, isKeepAliveActive } from "../utils/keep-alive";
 import { error as logError } from "../utils/logger";
@@ -92,7 +93,7 @@ function describeEvenHubEvent(event: EvenHubEvent): string {
   return `kind=other keys=${keys.length > 0 ? keys.join(",") : "-"}`;
 }
 
-export async function initApp(): Promise<void> {
+export async function initApp(connectTheme?: (sdk: ThemeSdk) => void): Promise<void> {
   // Pre-warm the perf sinks and stamp the session boundary before any
   // instrumented path can log (no-op when perf logging is disabled).
   markPerfSessionStart();
@@ -300,6 +301,14 @@ export async function initApp(): Promise<void> {
 
   // First paint (will await assets if needed via scheduler).
   scheduleWithImages();
+
+  // Asset callbacks can schedule a frame before the glasses page is ready.
+  if (connectTheme && hub.isReady()) {
+    connectTheme({
+      get: async (key) => (await waitForEvenAppBridge()).getLocalStorage(key),
+      set: async (key, value) => (await waitForEvenAppBridge()).setLocalStorage(key, value),
+    });
+  }
 
   // ----- input -----
   // ----- exit dialog state -----

@@ -2,6 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <script>
+      // Before first paint, so a saved theme never flashes the other one. Without a saved choice
+      // the stylesheet follows the system.
+      try {
+        const theme = localStorage.getItem('solitaire-theme');
+        if (theme === 'light' || theme === 'dark') {
+          document.documentElement.dataset.theme = theme;
+        }
+      } catch {}
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Solitaire - Klondike Solitaire for Even Realities G2</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -9,6 +19,7 @@
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <style>
       :root {
+        color-scheme: light;
         /* Text Colors (TC) */
         --tc-1st: #232323;
         --tc-2nd: #7B7B7B;
@@ -32,8 +43,38 @@
         --text-primary: var(--tc-1st);
         --text-secondary: var(--tc-2nd);
         --accent: var(--bc-accent);
+        --accent-text: #232323;
+        --tip-text: #7B7B7B;
         --accent-dark: #E5E082;
         --border: var(--bc-4th);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          color-scheme: dark;
+          --tc-1st: #EEEEEE;
+          --tc-2nd: #9A9A9A;
+          --bc-1st: #2E2E2E;
+          --bc-2nd: #1C1C1C;
+          --bc-3rd: #232323;
+          --bc-4th: #3A3A3A;
+          --bc-accent: #FDF99E;
+          --link: #FDF99E;
+          --tip-text: #232323;
+        }
+      }
+
+      :root[data-theme="dark"] {
+        color-scheme: dark;
+        --tc-1st: #EEEEEE;
+        --tc-2nd: #9A9A9A;
+        --bc-1st: #2E2E2E;
+        --bc-2nd: #1C1C1C;
+        --bc-3rd: #232323;
+        --bc-4th: #3A3A3A;
+        --bc-accent: #FDF99E;
+        --link: #FDF99E;
+        --tip-text: #232323;
       }
 
       * {
@@ -59,6 +100,10 @@
         -moz-osx-font-smoothing: grayscale;
       }
 
+      a {
+        color: var(--link, revert);
+      }
+
       .container {
         max-width: 720px;
         margin: 0 auto;
@@ -67,9 +112,35 @@
 
       /* Header & Logo */
       .header {
+        position: relative;
         text-align: center;
         padding: 24px 0;
         margin-bottom: 24px;
+      }
+
+      .theme-toggle {
+        position: absolute;
+        top: 0;
+        right: 0;
+        display: grid;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+        border: none;
+        border-radius: 6px;
+        background: var(--bg-card);
+        color: var(--text-primary);
+        cursor: pointer;
+      }
+
+      .theme-toggle[aria-checked="true"] {
+        background: var(--accent);
+        color: var(--accent-text);
+      }
+
+      .theme-toggle:focus-visible {
+        outline: 2px solid var(--text-primary);
+        outline-offset: 2px;
       }
 
       .logo {
@@ -135,7 +206,7 @@
       }
 
       .toc-list a {
-        color: var(--text-primary);
+        color: var(--accent-text);
         text-decoration: none;
         font-size: 13px;
         font-weight: 400;
@@ -188,7 +259,7 @@
       summary::before {
         content: '▸';
         font-size: 12px;
-        color: var(--text-primary);
+        color: var(--accent-text);
         background: var(--accent);
         width: 20px;
         height: 20px;
@@ -320,6 +391,7 @@
       /* Tips */
       .tip {
         background: var(--accent);
+        color: var(--tip-text);
         padding: 12px 16px;
         margin: 12px 0;
         border-radius: 6px;
@@ -328,7 +400,7 @@
       }
 
       .tip strong {
-        color: var(--text-primary);
+        color: var(--accent-text);
         font-weight: 500;
       }
 
@@ -344,7 +416,7 @@
       }
 
       .footer a {
-        color: var(--text-primary);
+        color: var(--link, var(--text-primary));
         text-decoration: underline;
       }
 
@@ -425,6 +497,9 @@
 
     <div class="container">
       <header class="header">
+        <button type="button" id="theme-toggle" class="theme-toggle" role="switch" aria-checked="false" aria-label="Dark mode">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+        </button>
         <div class="logo">
           <!-- Pixel-art spade, traced to vector from the 13x14 source grid. Sized to an exact
                4x multiple so every art pixel lands on whole pixels and the steps stay sharp. -->
@@ -753,7 +828,7 @@
 
       <footer class="footer">
         <p>Solitaire docs | Based on Klondike Solitaire rules</p>
-        <p id="app-version" style="margin-top:6px;color:#232323;"></p>
+        <p id="app-version" style="margin-top:6px;color:var(--text-primary);"></p>
       </footer>
     </div>
 

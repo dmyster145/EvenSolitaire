@@ -40,6 +40,7 @@ function newHost() {
     live: new Set<number>(),
     noBridge: false,
     frames: 0,
+    readTheme: vi.fn(async () => ""),
     /** Time each normal answer takes. */
     latency: 0,
     unanswered: [] as string[],
@@ -89,7 +90,7 @@ vi.mock("@evenrealities/even_hub_sdk", async (original) => ({
       answer({ op: "text", at: now(), id, content }, host.onText(), () => host.live.has(id)),
     shutDownPageContainer: (mode: number) => answer({ op: "shutdown", at: now(), mode }, undefined, () => true),
     setLocalStorage: async () => true,
-    getLocalStorage: async () => "",
+    getLocalStorage: async (key: string) => key === "solitaire-theme" ? host.readTheme() : "",
     onEvenHubEvent: (handler: (e: HostEvent) => void) => {
       host.handler = handler;
       return () => {
@@ -165,6 +166,28 @@ afterEach(() => {
 });
 
 describe("startup page", () => {
+  it("connects the phone theme once after a startup rebuild and paints while storage is pending", async () => {
+    host.onCreate = () => 1;
+    host.latency = 20;
+    host.readTheme.mockImplementation(async () => {
+      await later(5000, null);
+      return "dark";
+    });
+    const { initApp } = await import("../../src/app/bootstrap");
+    const connected = vi.fn();
+    const done = initApp((sdk) => {
+      connected(host.live.size);
+      void sdk.get("solitaire-theme");
+    });
+    await wait(1000);
+    await done;
+    expect(connected).toHaveBeenCalledTimes(1);
+    expect(connected).toHaveBeenCalledWith(host.live.size);
+    expect(host.live.size).toBeGreaterThan(0);
+    expect(host.readTheme).toHaveBeenCalledTimes(1);
+    expect(imageIds()).toHaveLength(3);
+  });
+
   it("takes over the page still registered from before a reload, with the same content", async () => {
     host.onCreate = () => 1;
     await boot();
